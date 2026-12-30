@@ -1,3 +1,6 @@
+202612300
+Use latest ffmpeg for EasyCap and WebCam H264
+
 202611010
 Enable GPIO pin 21 on use of Pluto Test Equipment
 Add locator and time to ISS tracking screen

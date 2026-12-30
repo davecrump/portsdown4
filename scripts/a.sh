@@ -826,7 +826,9 @@ case "$MODE_INPUT" in
       sudo $PATHRPI"/avc2ts" -b $BITRATE_VIDEO -m $BITRATE_TS -d 300 -x $VIDEO_WIDTH -y $VIDEO_HEIGHT \
         -f $VIDEO_FPS -i $IDRPERIOD $OUTPUT_FILE -t 0 $H264ORIENTATION -e $ANALOGCAMNAME -p $PIDPMT -s $CALL $OUTPUT_IP \
         -a audioin.wav -z $BITRATE_AUDIO  >/dev/null 2>/dev/null &
+
     fi
+
   ;;
 
 
@@ -1011,12 +1013,13 @@ fi
     # Turn off the viewfinder (which would show Pi Cam)
     v4l2-ctl --overlay=0
 
+    INPUT_FORMAT="yuyv422"  # default, used for all except old C920
+
     ##################### Pluto Code ##############################
 
     if [ "$MODE_OUTPUT" == "PLUTO" ] && [ "$MODE_INPUT" == "WEBCAMH264" ] && [ "$MODULATION" != "DVB-T" ] && [ "$MODULATION" != "DVB-T2" ]; then
 
       # Set default format to catch undocumented webcams (note mono audio at 48K sample rate)
-      INPUT_FORMAT="yuyv422"
       VIDEO_WIDTH=640
       VIDEO_HEIGHT=480
       AUDIO_SAMPLE=48000
@@ -1047,6 +1050,9 @@ fi
         if [ "$FORMAT" == "16:9" ]; then
           VIDEO_WIDTH=800
           VIDEO_HEIGHT=448
+        elif [ "$FORMAT" == "720p" ] || [ "$FORMAT" == "1080p" ]; then
+          VIDEO_WIDTH=1280
+          VIDEO_HEIGHT=720
         else
           VIDEO_WIDTH=800
           VIDEO_HEIGHT=600
@@ -1061,6 +1067,9 @@ fi
         if [ "$FORMAT" == "16:9" ]; then
           VIDEO_WIDTH=800
           VIDEO_HEIGHT=448
+        elif [ "$FORMAT" == "720p" ] || [ "$FORMAT" == "1080p" ]; then
+          VIDEO_WIDTH=1280
+          VIDEO_HEIGHT=720
         else
           VIDEO_WIDTH=800
           VIDEO_HEIGHT=600
@@ -1071,7 +1080,7 @@ fi
         INPUT_FORMAT="yuyv422"
         AUDIO_CHANNELS=2
         AUDIO_SAMPLE=48000
-        if [ "$FORMAT" == "720p" ]; then
+        if [ "$FORMAT" == "720p" ] || [ "$FORMAT" == "1080p" ]; then
           VIDEO_WIDTH=1280
           VIDEO_HEIGHT=720
         elif [ "$FORMAT" == "16:9" ]; then
@@ -1087,7 +1096,7 @@ fi
         INPUT_FORMAT="yuyv422"
         AUDIO_CHANNELS=1
         AUDIO_SAMPLE=16000
-        if [ "$FORMAT" == "720p" ]; then
+        if [ "$FORMAT" == "720p" ] || [ "$FORMAT" == "1080p" ]; then
           VIDEO_WIDTH=1280
           VIDEO_HEIGHT=720
         elif [ "$FORMAT" == "16:9" ]; then
@@ -1238,6 +1247,12 @@ fi
               --set-ctrl power_line_frequency=1
             VIDEO_WIDTH=800
             VIDEO_HEIGHT=448
+            if [ "$FORMAT" == "720p" ]; then
+              VIDEO_WIDTH=1280
+              VIDEO_HEIGHT=720
+              v4l2-ctl --device="$VID_WEBCAM" --set-fmt-video=width=1280,height=720,pixelformat=0 --set-parm=15 \
+                --set-ctrl power_line_frequency=1
+            fi
             VIDEO_FPS=15
           else
             v4l2-ctl --device="$VID_WEBCAM" --set-fmt-video=width=448,height=240,pixelformat=0 --set-parm=15 \
@@ -1313,6 +1328,11 @@ fi
             VIDEO_WIDTH=640
             VIDEO_HEIGHT=480
             VIDEO_FPS=25
+            if [ "$FORMAT" == "720p" ]; then
+              VIDEO_WIDTH=1280
+              VIDEO_HEIGHT=720
+              VIDEO_FPS=25
+            fi
           fi
         else
           v4l2-ctl --device="$VID_WEBCAM" --set-fmt-video=width=352,height=288,pixelformat=0 --set-parm=15
@@ -1379,9 +1399,24 @@ fi
     if [ "$AUDIO_CARD" == 0 ]; then
       # ******************************* H264 VIDEO, NO AUDIO ************************************
 
-      sudo $PATHRPI"/avc2ts" -b $BITRATE_VIDEO -m $BITRATE_TS -d 300 -x $VIDEO_WIDTH -y $VIDEO_HEIGHT \
-        -f $VIDEO_FPS -i $IDRPERIOD $OUTPUT_FILE -t 2 -e $ANALOGCAMNAME -p $PIDPMT -s $CALL $OUTPUT_IP \
-         > /dev/null &
+#      sudo $PATHRPI"/avc2ts" -b $BITRATE_VIDEO -m $BITRATE_TS -d 300 -x $VIDEO_WIDTH -y $VIDEO_HEIGHT \
+#        -f $VIDEO_FPS -i $IDRPERIOD $OUTPUT_FILE -t 2 -e $ANALOGCAMNAME -p $PIDPMT -s $CALL $OUTPUT_IP \
+#         > /dev/null &
+
+        ffmpeg \
+          -thread_queue_size 512 \
+          -f v4l2 -input_format $INPUT_FORMAT -video_size "$VIDEO_WIDTH"x"$VIDEO_HEIGHT" -framerate 25 \
+          -i $VID_USB  \
+          \
+          -c:v h264_omx -b:v $BITRATE_VIDEO -maxrate $BITRATE_VIDEO -g 25 -vf fps=25,format=yuv420p \
+          -flags:v +global_header -bsf:v dump_extra \
+          \
+          -f mpegts -blocksize 1880 \
+          -mpegts_service_id $SERVICEID  \
+          -mpegts_pmt_start_pid $PIDPMT -streamid 0:"$PIDVIDEO" \
+          -metadata service_provider=$CHANNEL -metadata service_name=$CALL  \
+          -mpegts_service_type "0x19" -mpegts_flags system_b \
+          -muxrate $BITRATE_TS -y $OUTPUT &
 
       if [ "$MODE_INPUT" == "ANALOGCAM" ]; then
         # Set the EasyCap contrast to prevent crushed whites
@@ -1392,7 +1427,7 @@ fi
     else
       # ******************************* H264 VIDEO WITH AUDIO ************************************
 
-      if [ "$MODE_INPUT" == "ANALOGCAM" ]; then              # EasyCap.  No audio resampling required
+      if [ "$MODE_INPUT" == "ANALOGCAM" ]; then              # EasyCap
 
         if [ "$FORMAT" == "16:9" ]; then
           VIDEO_WIDTH=768
@@ -1401,46 +1436,59 @@ fi
           #VIDEO_HEIGHT=576
         fi
 
-        # Select correct audio capture
-        lsusb | grep -q "1b71:3002"
-        if [ $? == 0 ]; then #                              Fushicai EasyCap
-          arecord -f S16_LE -r $AUDIO_SAMPLE -c 2 -B $ARECORD_BUF -D plughw:$AUDIO_CARD_NUMBER,0 > audioin.wav &
-        else
-          rpidatv/bin/ffmpeg -f alsa -flags low_delay -ac 2 -i hw:$AUDIO_CARD_NUMBER,0 -f wav - > audioin.wav &
-        fi
-
-        sudo $PATHRPI"/avc2ts" -b $BITRATE_VIDEO -m $BITRATE_TS -d 300 -x $VIDEO_WIDTH -y $VIDEO_HEIGHT \
-          -f $VIDEO_FPS -i $IDRPERIOD $OUTPUT_FILE -t 2 -e $ANALOGCAMNAME -p $PIDPMT -s $CALL $OUTPUT_IP \
-          -a audioin.wav > /dev/null &
-
-          #-a audioin.wav -z $BITRATE_AUDIO > /dev/null &
+        ffmpeg \
+          -thread_queue_size 512 \
+          -f v4l2 -input_format $INPUT_FORMAT -video_size "$VIDEO_WIDTH"x"$VIDEO_HEIGHT" -framerate 25 \
+          -i $VID_USB  \
+          \
+          -thread_queue_size 1024 \
+          -f alsa -ac $AUDIO_CHANNELS -ar $AUDIO_SAMPLE \
+          -i hw:$AUDIO_CARD_NUMBER,0 \
+          \
+          -map 0:v -map 1:a \
+          \
+          -c:v h264_omx -b:v $BITRATE_VIDEO -maxrate $BITRATE_VIDEO -g 25 -vf fps=25,format=yuv420p \
+          -flags:v +global_header -bsf:v dump_extra \
+          \
+          -c:a aac -ac $AUDIO_CHANNELS -b:a 64k -ar 48000 -ac $AUDIO_CHANNELS \
+          \
+          -f mpegts -blocksize 1880 \
+          -mpegts_service_id $SERVICEID  \
+          -mpegts_pmt_start_pid $PIDPMT -streamid 0:"$PIDVIDEO" -streamid 1:"$PIDAUDIO" \
+          -metadata service_provider=$CHANNEL -metadata service_name=$CALL  \
+          -mpegts_service_type "0x19" -mpegts_flags system_b \
+          -muxrate $BITRATE_TS -y $OUTPUT &
 
         # Set the EasyCap contrast to prevent crushed whites
         sleep 2
         v4l2-ctl -d "$ANALOGCAMNAME" --set-ctrl "$ECCONTRAST" >/dev/null 2>/dev/null
-      else
-        # Resample the audio (was 32k or 48k which overruns, so this is reduced to 47500)
-        arecord -f S16_LE -r $AUDIO_SAMPLE -c 2 -B $ARECORD_BUF -D plughw:$AUDIO_CARD_NUMBER,0 \
-         | sox -c $AUDIO_CHANNELS --buffer 1024 -t wav - audioin.wav rate 47500 &  
 
-        sudo $PATHRPI"/avc2ts" -b $BITRATE_VIDEO -m $BITRATE_TS -d 300 -x $VIDEO_WIDTH -y $VIDEO_HEIGHT \
-          -f $VIDEO_FPS -i $IDRPERIOD $OUTPUT_FILE -t 2 -e $ANALOGCAMNAME -p $PIDPMT -s $CALL $OUTPUT_IP \
-          -a audioin.wav -z $BITRATE_AUDIO > /dev/null &
+      else                                        # Webcam
+
+        ffmpeg \
+          -thread_queue_size 512 \
+          -f v4l2  -video_size "$VIDEO_WIDTH"x"$VIDEO_HEIGHT" -framerate 25 \
+          -i $VID_USB  \
+          \
+          -thread_queue_size 1024 \
+          -f alsa -ac $AUDIO_CHANNELS -ar $AUDIO_SAMPLE \
+          -i hw:$AUDIO_CARD_NUMBER,0 \
+          \
+          -map 0:v -map 1:a \
+          \
+          -c:v h264_omx -b:v $BITRATE_VIDEO -maxrate $BITRATE_VIDEO -g 25 -vf fps=25,format=yuv420p \
+          -flags:v +global_header -bsf:v dump_extra \
+          \
+          -c:a aac -ac $AUDIO_CHANNELS -b:a 64k -ar 48000 -ac $AUDIO_CHANNELS \
+          \
+          -f mpegts -blocksize 1880 \
+          -mpegts_service_id $SERVICEID  \
+          -mpegts_pmt_start_pid $PIDPMT -streamid 0:"$PIDVIDEO" -streamid 1:"$PIDAUDIO" \
+          -metadata service_provider=$CHANNEL -metadata service_name=$CALL  \
+          -mpegts_service_type "0x19" -mpegts_flags system_b \
+          -muxrate $BITRATE_TS -y $OUTPUT &
+
       fi
-
-      # Auto restart for arecord (which dies after about an hour)  in repeater TX modes
-      while [[ "$MODE_STARTUP" == "TX_boot" || "$MODE_STARTUP" == "Keyed_TX_boot" ]]
-      do
-        sleep 10
-        if ! pgrep -x "arecord" > /dev/null; then # arecord is not running, so restart it
-          if [ "$MODE_INPUT" == "ANALOGCAM" ]; then
-            arecord -f S16_LE -r $AUDIO_SAMPLE -c 2 -B $ARECORD_BUF -D plughw:$AUDIO_CARD_NUMBER,0 > audioin.wav &
-          else
-            arecord -f S16_LE -r $AUDIO_SAMPLE -c 2 -B $ARECORD_BUF -D plughw:$AUDIO_CARD_NUMBER,0 \
-              | sox -c $AUDIO_CHANNELS --buffer 1024 -t wav - audioin.wav rate 47500 &
-          fi 
-        fi
-      done
     fi
   ;;
 
